@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added the MIT license and documented redistribution terms.
+
 ## 1.0.0 - 2026-07-20
 
 - Consolidated the Web application, full collector, shop discovery and low-price sentinel.
