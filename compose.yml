@@ -1,0 +1,136 @@
+name: gpt-price-monitor
+
+x-app-environment: &app-environment
+  HOME: /data
+  PYTHONUNBUFFERED: "1"
+  GPT_DB_BACKEND: mysql
+  GPT_MYSQL_HOST: mysql
+  GPT_MYSQL_PORT: "3306"
+  GPT_MYSQL_SOCKET: ""
+  GPT_MYSQL_USER: ${GPT_MYSQL_USER:-gpt_monitor}
+  GPT_MYSQL_PASSWORD: ${GPT_MYSQL_PASSWORD:?GPT_MYSQL_PASSWORD is required}
+  GPT_MYSQL_DATABASE: ${GPT_MYSQL_DATABASE:-gpt_monitor}
+  GPT_MYSQL_IO_TIMEOUT: ${GPT_MYSQL_IO_TIMEOUT:-30}
+  GPT_REDIS_URL: redis://:${GPT_REDIS_PASSWORD:?GPT_REDIS_PASSWORD is required}@redis:6379/0
+  GPT_REDIS_PREFIX: ${GPT_REDIS_PREFIX:-gpt}
+  GPT_WEB_SESSION_SECRET: ${GPT_WEB_SESSION_SECRET:?GPT_WEB_SESSION_SECRET is required}
+  GPT_WEB_COOKIE_PATH: ${GPT_WEB_COOKIE_PATH:-/}
+  GPT_WEB_COOKIE_SECURE: ${GPT_WEB_COOKIE_SECURE:-0}
+  GPT_MONITOR_CACHE_DIR: /data/.cache/gpt-price-monitor-api
+  GPT_PLATFORM_COOLDOWN_FILE: /data/.cache/gpt-price-monitor-platform-cooldown
+  GPT_PLATFORM_RATE_FILE: /run/gpt-monitor/platform-rate.lock
+  GPT_SCRAPE_LOCK: /run/gpt-monitor/scrape.lock
+  GPT_SCRAPE_WORKERS: ${GPT_SCRAPE_WORKERS:-4}
+  GPT_SCRAPE_BUDGET_SECONDS: ${GPT_SCRAPE_BUDGET_SECONDS:-5100}
+  GPT_COLLECTION_LOCK_TTL: ${GPT_COLLECTION_LOCK_TTL:-300}
+  GPT_DB_WRITE_LOCK_WAIT: ${GPT_DB_WRITE_LOCK_WAIT:-120}
+  GPT_DISCOVERY_QUERY_BUDGET: ${GPT_DISCOVERY_QUERY_BUDGET:-32}
+  GPT_DISCOVERY_SOURCES_PER_RUN: ${GPT_DISCOVERY_SOURCES_PER_RUN:-4}
+  GPT_KEYWORD_BATCH_SIZE: ${GPT_KEYWORD_BATCH_SIZE:-20}
+  GPT_COMMONCRAWL_BATCH: ${GPT_COMMONCRAWL_BATCH:-2}
+  GPT_SENTINEL_CYCLE_SECONDS: ${GPT_SENTINEL_CYCLE_SECONDS:-60}
+  GPT_SENTINEL_BATCH_SIZE: ${GPT_SENTINEL_BATCH_SIZE:-18}
+  GPT_SENTINEL_CORE_SHOPS: ${GPT_SENTINEL_CORE_SHOPS:-6}
+  GPT_SENTINEL_LOW_PRICE: ${GPT_SENTINEL_LOW_PRICE:-10}
+  GPT_SENTINEL_RECHECK_SECONDS: ${GPT_SENTINEL_RECHECK_SECONDS:-10}
+  GPT_SENTINEL_DB_WRITE_LOCK_WAIT: ${GPT_SENTINEL_DB_WRITE_LOCK_WAIT:-30}
+  GPT_SCRAPE_INTERVAL_SECONDS: ${GPT_SCRAPE_INTERVAL_SECONDS:-600}
+  GPT_SCRAPE_INITIAL_DELAY_SECONDS: ${GPT_SCRAPE_INITIAL_DELAY_SECONDS:-30}
+  GPT_DISCOVERY_INTERVAL_SECONDS: ${GPT_DISCOVERY_INTERVAL_SECONDS:-900}
+  GPT_DISCOVERY_INITIAL_DELAY_SECONDS: ${GPT_DISCOVERY_INITIAL_DELAY_SECONDS:-120}
+  GPT_BACKUP_INTERVAL_SECONDS: ${GPT_BACKUP_INTERVAL_SECONDS:-86400}
+  GPT_BACKUP_INITIAL_DELAY_SECONDS: ${GPT_BACKUP_INITIAL_DELAY_SECONDS:-3600}
+  GPT_MYSQL_BACKUP_ROOT: /data/backups
+  GPT_MYSQL_BACKUP_RETENTION: ${GPT_MYSQL_BACKUP_RETENTION:-14}
+  GPT_GOOGLE_API_KEY: ${GPT_GOOGLE_API_KEY:-}
+  GPT_GOOGLE_CX: ${GPT_GOOGLE_CX:-}
+  GPT_PROXY_POOL: ${GPT_PROXY_POOL:-}
+
+x-app-service: &app-service
+  build:
+    context: .
+  image: gpt-price-monitor:local
+  init: true
+  restart: unless-stopped
+  environment:
+    <<: *app-environment
+  volumes:
+    - state_data:/data
+    - runtime_data:/run/gpt-monitor
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}
+      MYSQL_DATABASE: ${GPT_MYSQL_DATABASE:-gpt_monitor}
+      MYSQL_USER: ${GPT_MYSQL_USER:-gpt_monitor}
+      MYSQL_PASSWORD: ${GPT_MYSQL_PASSWORD:?GPT_MYSQL_PASSWORD is required}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --innodb-buffer-pool-size=${MYSQL_INNODB_BUFFER_POOL_SIZE:-256M}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./deploy/mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysqladmin ping -h 127.0.0.1 -u \"$$MYSQL_USER\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${GPT_REDIS_PASSWORD:?GPT_REDIS_PASSWORD is required}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  web:
+    <<: *app-service
+    ports:
+      - "${GPT_WEB_BIND:-127.0.0.1}:${GPT_WEB_PORT:-8898}:8898"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8898/api/health', timeout=3).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  scheduler:
+    <<: *app-service
+    command: ["python", "job_runner.py"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  sentinel:
+    <<: *app-service
+    command: ["python", "price_sentinel.py"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  mysql_data:
+  redis_data:
+  state_data:
+  runtime_data:
