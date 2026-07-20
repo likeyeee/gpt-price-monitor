@@ -142,4 +142,4 @@ docker build -t gpt-price-monitor:test .
 
 - MySQL、Redis、状态文件和备份均位于 Docker 命名卷，Git 不会追踪。
 - `.env` 已加入 `.gitignore`，不得提交。
-- 本仓库当前没有授予开源许可；除非所有者另行声明，代码保留全部权利。
+- 本项目采用 [MIT License](LICENSE)，允许在保留版权和许可声明的前提下使用、修改与分发。
